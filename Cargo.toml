@@ -1,0 +1,43 @@
+[package]
+name = "moss-tts-nano-nvda-addon"
+version = "0.1.0"
+description = "Streaming neural text-to-speech for NVDA, powered by MOSS-TTS-Nano (ONNX) via a Rust/pyo3 native engine. True frame-by-frame streaming with low first-packet latency, voice cloning from local WAV files, and rate / pitch / volume control."
+edition = "2024"
+authors = ["SmileSky <mzdk100@foxmail.com>"]
+readme = "README.md"
+repository = "https://github.com/mzdk100/moss-tts-nano-nvda-addon"
+
+# Native CPython extension module loaded by NVDA's embedded interpreter.
+# Built as a cdylib -> renamed to `moss_tts_nano_native.pyd`.
+[lib]
+name = "moss_tts_nano_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+# Streaming TTS engine (ONNX Runtime via `ort`, true frame-by-frame streaming).
+moss-tts-nano = "0.1"
+
+# Python bindings. `extension-module` so we don't link libpython; `abi3-py313`
+# for a stable ABI loadable by NVDA 2026.1+ (CPython 3.13, x86_64).
+pyo3 = { version = "0.29", features = ["extension-module", "abi3-py313"] }
+
+# The engine API is async; we drive it on a dedicated worker thread with a
+# current-thread runtime.
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+futures-util = { version = "0.3", default-features = false }
+
+# Channels whose Receiver is `Send + Sync`, so the streaming iterator can block
+# on `recv()` with the GIL released. Bounded variant also gives backpressure that
+# caps how far the worker runs ahead of playback.
+crossbeam-channel = "0.5"
+
+# Pitch-preserving rate (`set_speed`), pitch (`set_pitch`) and volume control,
+# applied to the streamed f32 samples before handing PCM to NVDA.
+voxudio = { version = "0.7", features = ["sonic"] }
+
+# Release settings mirror the engine crate's recommendation: ONNX inference is
+# unusably slow in debug builds.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
