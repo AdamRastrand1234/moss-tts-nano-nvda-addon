@@ -16,16 +16,13 @@ Target platform is narrow and non-negotiable: **Windows x86-64, NVDA 2026.1+ (CP
 ## Commands
 
 ```bash
-# Build the native module — release is MANDATORY (ONNX is unusably slow in debug)
-cargo build --release          # -> target/release/moss_tts_nano_native.dll
-
-# Package the add-on (stages the .pyd into addon/, then zips -> dist/<name>-<ver>.nvda-addon)
-python tools/buildAddon.py --build                       # without models (small)
-python tools/buildAddon.py --build --with-models F:/moss-tts-nano   # bundles ONNX models (large)
+# Build the native extension and benchmark executable and package for offline use
+python tools/buildAddon.py --build --with-models .
+python tools/buildAddon.py --build --with-models . --with-cuda
 
 # Smoke test — exercises streaming + rate/pitch/volume WITHOUT NVDA (needs 64-bit Python 3.13)
-cargo build --release
 python tools/smoke_test.py \
+    --native-dir target/smoke/synthDrivers/_mossTtsNano \
     --model-dir F:/moss-tts-nano/models/MOSS-TTS-Nano-100M-ONNX \
     --codec-dir F:/moss-tts-nano/models/MOSS-Audio-Tokenizer-Nano-ONNX
 ```
@@ -34,9 +31,9 @@ There is no unit-test suite; `tools/smoke_test.py` is the only automated check. 
 the first chunk arrives well before the last (streaming is real) and that the rate setter
 changes audio duration. Use it after any change to the Rust audio/streaming path.
 
-The smoke test imports the extension directly: it copies `target/release/*.dll` to a
-`.pyd` and adds the dir to the DLL search path. So you can test Rust changes without
-running `buildAddon.py`.
+Extract a built package to `target/smoke` for direct access to the extension,
+runtime DLLs and benchmark executable. The smoke test accepts an explicit
+device for comparing CPU, DirectML and CUDA.
 
 ## Architecture
 
@@ -106,8 +103,8 @@ these values. If the engine changes them, those constants must change.
 ### Model resolution
 
 The driver searches for the two ONNX model sub-dirs (`MOSS-TTS-Nano-100M-ONNX`,
-`MOSS-Audio-Tokenizer-Nano-ONNX`) in priority order (see `_candidate_model_roots` in
-`moss_tts_nano.py`): bundled `synthDrivers/models/`, `$MOSS_TTS_NANO_MODELS`, a path written
+`MOSS-Audio-Tokenizer-Nano-ONNX`) in priority order (see `model_dirs` in
+`synthDrivers/_mossTtsNano/__init__.py`): bundled `synthDrivers/models/`, `$MOSS_TTS_NANO_MODELS`, a path written
 into `mossTtsNano_models.txt` in the config dir, then `F:\moss-tts-nano\models` and `~/moss-tts-nano/models`.
 `SynthDriver.check()` returns False (hiding the synth) if the native module or models are absent.
 Models are gitignored and not committed.
@@ -116,8 +113,10 @@ Models are gitignored and not committed.
 
 - The Python files indent with **tabs** (NVDA convention); Rust uses spaces. Match the file
   you're editing.
-- ONNX Runtime is **statically linked** into the `.pyd` — no `onnxruntime.dll`/`DirectML.dll`
-  is shipped. `buildAddon.py` deliberately deletes stale copies of those from the old flat layout.
+- ONNX Runtime loads from the add-on's private native directory. The package
+  includes DirectML, with optional CUDA DLLs in a separate subdirectory.
+- The first NVDA startup runs the packaged calibration program in the background.
+  The selected device is saved in the NVDA configuration directory.
 - `installTasks.py` must **never import the native module or its DLLs** (NVDA guidance — keeping
   them loaded breaks uninstall). Keep it pure-Python housekeeping only.
 - The version lives in two places that must stay in sync: `Cargo.toml` `version` and

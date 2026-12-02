@@ -11,6 +11,7 @@ appear in the standard NVDA voice combo box after a settings refresh.
 
 import os
 
+import globalVars
 import globalPluginHandler
 import gui
 import wx
@@ -97,12 +98,25 @@ class MossVoicesPanel(SettingsPanel):
 class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 	def __init__(self, *args, **kwargs):
 		super().__init__(*args, **kwargs)
+		self._calibration = None
 		try:
 			NVDASettingsDialog.categoryClasses.append(MossVoicesPanel)
 		except Exception:
 			log.error("Could not register MOSS-TTS-Nano voices panel", exc_info=True)
+		if not globalVars.appArgs.secure:
+			try:
+				from synthDrivers._mossTtsNano import model_dirs
+				from synthDrivers._mossTtsNano.calibration import Calibration
+
+				models = model_dirs()
+				if models:
+					self._calibration = Calibration(models)
+			except (ImportError, OSError):
+				log.warning("Could not start MOSS-TTS-Nano device calibration", exc_info=True)
 
 	def terminate(self, *args, **kwargs):
+		if self._calibration is not None:
+			self._calibration.stop()
 		try:
 			NVDASettingsDialog.categoryClasses.remove(MossVoicesPanel)
 		except ValueError:

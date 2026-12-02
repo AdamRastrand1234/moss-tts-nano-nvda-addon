@@ -5,6 +5,7 @@
 use {
     crate::{
         audio::{Params, Pipeline, SAMPLE_RATE},
+        runtime,
         stream::{AudioStream, ChunkMsg},
     },
     crossbeam_channel::{Sender, bounded, unbounded},
@@ -63,20 +64,26 @@ pub struct TtsEngine {
     channels: u32,
     #[pyo3(get)]
     bits_per_sample: u32,
+    #[pyo3(get)]
+    device: String,
 }
 
 #[pymethods]
 impl TtsEngine {
     /// Build the engine. Blocks (GIL released) until the ONNX models are loaded.
     #[new]
-    #[pyo3(signature = (model_dir, codec_dir, voice = None))]
+    #[pyo3(signature = (model_dir, codec_dir, voice = None, *, runtime_path, device = "cpu"))]
     fn new(
         py: Python<'_>,
         model_dir: String,
         codec_dir: String,
         voice: Option<String>,
+        runtime_path: &str,
+        device: &str,
     ) -> PyResult<Self> {
         let voice = voice.unwrap_or_else(|| "Junhao".to_string());
+        py.detach(|| runtime::configure(Path::new(runtime_path), device))
+            .map_err(PyRuntimeError::new_err)?;
         let (cmd_tx, cmd_rx) = unbounded::<Command>();
         let (ready_tx, ready_rx) = bounded::<Result<(), String>>(1);
 
@@ -104,6 +111,7 @@ impl TtsEngine {
                 sample_rate: SAMPLE_RATE,
                 channels: 1,
                 bits_per_sample: 16,
+                device: device.into(),
             }),
             Ok(Err(e)) => Err(PyRuntimeError::new_err(e)),
             Err(_) => Err(PyRuntimeError::new_err("worker exited during init")),
@@ -206,10 +214,14 @@ impl Drop for TtsEngine {
 }
 
 /// Map NVDA's 0..100 onto `[lo, hi]` on a log scale, so the midpoint is the
-/// geometric mean (e.g. lo=0.5, hi=2.0 -> 50 maps to 1.0).
+/// neutral factor 1.0, including when the endpoints are asymmetric.
 fn map_log(value: i64, lo: f32, hi: f32) -> f32 {
-    let t = (value.clamp(0, 100) as f32) / 100.0;
-    (lo.ln() + (hi.ln() - lo.ln()) * t).exp()
+    let offset = (value.clamp(0, 100) as f32 - 50.0) / 50.0;
+    if offset < 0.0 {
+        lo.powf(-offset)
+    } else {
+        hi.powf(offset)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -287,7 +299,10 @@ async fn build_engine(
 async fn apply_voice(engine: &mut MossTtsNano, spec: &VoiceSpec) -> Result<(), String> {
     match spec {
         VoiceSpec::Preset(name) => engine.set_voice(name).await.map_err(|e| e.to_string()),
-        VoiceSpec::Clone(path) => engine.set_prompt_audio(path).await.map_err(|e| e.to_string()),
+        VoiceSpec::Clone(path) => engine
+            .set_prompt_audio(path)
+            .await
+            .map_err(|e| e.to_string()),
     }
 }
 

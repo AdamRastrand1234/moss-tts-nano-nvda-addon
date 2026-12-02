@@ -5,9 +5,8 @@
 """NVDA speech synthesizer backed by the Rust `moss_tts_nano_native` extension.
 
 Audio is streamed: the native engine yields PCM chunks as each frame is decoded,
-and this driver feeds them to nvwave.WavePlayer immediately, so speech starts
-~quarter of a second after a speak request rather than after the whole utterance
-is synthesized. Barge-in (cancel) stops playback and inference instantly.
+and this driver feeds them to nvwave.WavePlayer immediately. Barge-in cancels
+playback and the pending inference stream.
 """
 
 import os
@@ -21,16 +20,9 @@ from logHandler import log
 from speech.commands import BreakCommand, CharacterModeCommand, IndexCommand
 from synthDriverHandler import SynthDriver, VoiceInfo, synthDoneSpeaking, synthIndexReached
 
-_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
-
-if hasattr(os, "add_dll_directory") and os.path.isdir(_THIS_DIR):
-	try:
-		os.add_dll_directory(_THIS_DIR)
-	except OSError:
-		pass
-
 try:
-	import synthDrivers.moss_tts_nano_native as _native
+	from synthDrivers._mossTtsNano import model_dirs, native as _native, runtime_path
+	from synthDrivers._mossTtsNano.calibration import device_for_process
 except ImportError:
 	_native = None
 	log.error("moss_tts_nano_native could not be imported", exc_info=True)
@@ -44,56 +36,6 @@ except ImportError:
 
 #: Default built-in preset shipped by the engine.
 _DEFAULT_PRESET = "Junhao"
-
-_TTS_SUBDIR = "MOSS-TTS-Nano-100M-ONNX"
-_CODEC_SUBDIR = "MOSS-Audio-Tokenizer-Nano-ONNX"
-
-
-def _candidate_model_roots():
-	"""Folders that may contain the two model sub-directories, in priority order."""
-	roots = [
-		# 1. bundled inside the add-on (synthDrivers/models/...)
-		os.path.join(_THIS_DIR, "models"),
-		# 2. explicit override via environment variable
-		os.environ.get("MOSS_TTS_NANO_MODELS"),
-		# 3. path recorded by the voice-management panel / config
-		_configured_model_root(),
-		# 4. common local checkout of the engine repo
-		r"F:\moss-tts-nano\models",
-		os.path.join(os.path.expanduser("~"), "moss-tts-nano", "models"),
-	]
-	return [r for r in roots if r]
-
-
-def _configured_model_root():
-	try:
-		import globalVars
-
-		cfg = os.path.join(globalVars.appArgs.configPath, "mossTtsNano_models.txt")
-		if os.path.isfile(cfg):
-			with open(cfg, "r", encoding="utf-8") as f:
-				return f.read().strip()
-	except Exception:
-		pass
-	return None
-
-
-def _resolve_model_dirs():
-	"""Return (tts_dir, codec_dir) if a usable pair is found, else (None, None)."""
-	for root in _candidate_model_roots():
-		tts = os.path.join(root, _TTS_SUBDIR)
-		codec = os.path.join(root, _CODEC_SUBDIR)
-		if os.path.isdir(tts) and os.path.isdir(codec):
-			return tts, codec
-	return None, None
-
-
-_MODEL_DIR, _CODEC_DIR = _resolve_model_dirs()
-
-
-def _models_present():
-	return _MODEL_DIR is not None and _CODEC_DIR is not None
-
 
 class _Job:
 	"""One queued speak request: an ordered list of (kind, value) ops plus its
@@ -124,11 +66,8 @@ class SynthDriver(SynthDriver):
 		if _native is None:
 			log.warning("MOSS-TTS-Nano: native module not importable; synth hidden")
 			return False
-		if not _models_present():
-			log.warning(
-				"MOSS-TTS-Nano: ONNX models not found; synth hidden. Looked in: "
-				+ "; ".join(_candidate_model_roots())
-			)
+		if model_dirs() is None:
+			log.warning("MOSS-TTS-Nano could not find both ONNX model directories")
 			return False
 		return True
 
@@ -136,7 +75,8 @@ class SynthDriver(SynthDriver):
 		super().__init__()
 		if _native is None:
 			raise RuntimeError("native module not available")
-		if not _models_present():
+		models = model_dirs()
+		if models is None:
 			raise RuntimeError(
 				"MOSS-TTS-Nano models not found. Bundle them under the add-on's "
 				"synthDrivers\\models folder, set the MOSS_TTS_NANO_MODELS environment "
@@ -149,7 +89,11 @@ class SynthDriver(SynthDriver):
 		self._volume = 100
 		self._voiceId = _DEFAULT_PRESET
 
-		self._engine = _native.TtsEngine(_MODEL_DIR, _CODEC_DIR, _DEFAULT_PRESET)
+		device = device_for_process(models)
+		self._engine = _native.TtsEngine(
+			*map(str, models), _DEFAULT_PRESET, runtime_path=str(runtime_path(device)), device=device
+		)
+		log.info("MOSS-TTS-Nano using %s", self._engine.device)
 		self._engine.set_rate(self._rate)
 		self._engine.set_pitch(self._pitch)
 		self._engine.set_volume(self._volume)
