@@ -8,7 +8,7 @@ use {
         runtime,
         stream::{AudioStream, ChunkMsg},
     },
-    crossbeam_channel::{Sender, bounded, unbounded},
+    crossbeam_channel::{SendTimeoutError, Sender, bounded, unbounded},
     futures_util::StreamExt,
     moss_tts_nano::{MossTtsNano, TtsError},
     pyo3::{
@@ -22,6 +22,7 @@ use {
             atomic::{AtomicBool, Ordering},
         },
         thread::{self, JoinHandle},
+        time::Duration,
     },
 };
 
@@ -145,8 +146,7 @@ impl TtsEngine {
     }
 
     /// Switch voice. Pass `wav_path` to clone from a reference WAV, otherwise
-    /// `name` selects a built-in preset. Blocks (GIL released) while the engine
-    /// reloads its ONNX sessions.
+    /// `name` selects a built-in preset. Reuses the loaded ONNX sessions.
     #[pyo3(signature = (name = None, wav_path = None))]
     fn set_voice(
         &self,
@@ -195,7 +195,17 @@ impl TtsEngine {
     }
 
     /// Release the worker thread and its models.
-    fn terminate(&mut self) {
+    fn terminate(&mut self, py: Python<'_>) {
+        self.stop();
+        let _ = self.cmd_tx.send(Command::Shutdown);
+        if let Some(handle) = self.worker.take() {
+            let _ = py.detach(|| handle.join());
+        }
+    }
+}
+
+impl Drop for TtsEngine {
+    fn drop(&mut self) {
         self.stop();
         let _ = self.cmd_tx.send(Command::Shutdown);
         if let Some(handle) = self.worker.take() {
@@ -204,13 +214,16 @@ impl TtsEngine {
     }
 }
 
-impl Drop for TtsEngine {
-    fn drop(&mut self) {
-        let _ = self.cmd_tx.send(Command::Shutdown);
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
+fn send_audio(tx: &Sender<ChunkMsg>, cancel: &AtomicBool, mut msg: ChunkMsg) -> bool {
+    // A paused or abandoned consumer must not leave the worker stuck on a full queue.
+    while !cancel.load(Ordering::Relaxed) {
+        match tx.send_timeout(msg, Duration::from_millis(20)) {
+            Ok(()) => return true,
+            Err(SendTimeoutError::Disconnected(_)) => return false,
+            Err(SendTimeoutError::Timeout(pending)) => msg = pending,
         }
     }
+    false
 }
 
 /// Map NVDA's 0..100 onto `[lo, hi]` on a log scale, so the midpoint is the
@@ -334,19 +347,22 @@ fn run_speak(
         };
 
         let mut stream = engine.synth_stream(&text);
-        while let Some(item) = stream.next().await {
+        while !cancel.load(Ordering::Relaxed) {
+            let Some(item) = stream.next().await else {
+                break;
+            };
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
             match item {
                 Ok(samples) => {
                     let bytes = pipeline.push(&samples);
-                    if !bytes.is_empty() && tx.send(Ok(bytes)).is_err() {
+                    if !bytes.is_empty() && !send_audio(&tx, &cancel, Ok(bytes)) {
                         return; // consumer gone
                     }
                 }
                 Err(e) => {
-                    let _ = tx.send(Err(e.to_string()));
+                    send_audio(&tx, &cancel, Err(e.to_string()));
                     return;
                 }
             }
@@ -355,7 +371,7 @@ fn run_speak(
         if !cancel.load(Ordering::Relaxed) {
             let tail = pipeline.finish();
             if !tail.is_empty() {
-                let _ = tx.send(Ok(tail));
+                send_audio(&tx, &cancel, Ok(tail));
             }
         }
         // `tx` dropped here -> AudioStream sees the channel close -> StopIteration.

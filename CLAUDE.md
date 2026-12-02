@@ -85,20 +85,19 @@ these values. If the engine changes them, those constants must change.
 - **`synthDrivers/moss_tts_nano.py`** — the NVDA `SynthDriver`. Its own worker thread drains
   a queue of `_Job`s. A speech sequence is parsed into ordered ops (`text` / `break` /
   `index`); each text op opens a native `AudioStream` and feeds chunks to `nvwave.WavePlayer`.
+  The driver starts model loading on a background thread. The shared engine stays loaded
+  for speech and previews. The playback buffer covers brief gaps in synthesis.
   Each `_Job` has its **own** `threading.Event` cancel flag so cancelling one utterance can
   never affect another. `index` ops feed one inaudible sample with an `onDone` callback so
   `synthIndexReached` fires exactly when prior audio finishes playing. `cancel()` (barge-in)
-  sets the active job's flag, drains the queue, calls `engine.stop()`, closes the active
-  stream, and stops the player.
+  sets the active job's flag, clears the queue, signals the native worker and stops the player.
 - **`synthDrivers/_mossTtsNano/`** — container package for the compiled `.pyd`. The **leading
   underscore is load-bearing**: NVDA's `getSynthList()` skips names starting with `_`, so the
-  raw extension is not mistaken for a synth driver. The driver adds this dir to the DLL search
-  path and imports `synthDrivers._mossTtsNano.moss_tts_nano_native`.
-- **`globalPlugins/mossTtsNanoVoices/`** — voice-management UI. `voiceStore.py` persists
-  cloned voices (name + reference-WAV path) as JSON in NVDA's config dir; `__init__.py` adds a
-  settings panel to add/delete them. Cloned voices use the id prefix `clone:` and appear in
-  NVDA's normal voice combo; selecting one calls `engine.set_voice(wav_path=...)`, which
-  recomputes only the reference codes (no model reload).
+  raw extension is not mistaken for a synth driver. `engine.py` coordinates native requests,
+  `voices.py` keeps presets and local references, and `catalog.py` refreshes OpenMOSS references.
+- **`globalPlugins/mossTtsNanoVoices/`** — the voice manager under NVDA's Tools menu. It
+  lists built-in, installed and downloadable voices. Preview synthesis shares the live engine.
+  Local references and the catalog cache live in `mossTtsNanoVoices` in NVDA's profile directory.
 
 ### Model resolution
 

@@ -20,16 +20,21 @@ NVIDIA CUDA backend on supported devices.
 ## Automatic device selection
 
 On the first NVDA startup after installation, the add-on benchmarks CPU and
-the available hardware GPU adapters in a background process. It prefers a device
-that can generate each test phrase at playback speed, then compares time to the
-first PCM chunk. If every device takes longer than playback, it chooses the
-fastest generator. Each utterance uses the selected device. ONNX Runtime can
-execute operators that the GPU provider does not support on the CPU.
+the available hardware GPU adapters in a background process. It compares early
+audio latency together with the time needed to buffer two seconds of speech.
+Model loading and speech interrupt benchmarking, which retries when
+the engine is idle. ONNX Runtime can execute operators that the GPU provider
+does not support on the CPU.
 
 The result is stored in the NVDA configuration directory. If you select the
 synthesizer before the test finishes, the result applies automatically the
 next time NVDA starts. A changed add-on version or detected device list triggers
 a new comparison. NVDA's log records the selected device and timings.
+
+The engine loads on a background thread and stays in memory during the NVDA
+session. The **Playback buffer** setting offers automatic buffering, fast
+response, and smoother playback with a larger buffer. The first cold load still
+takes time before speech can start.
 
 ## Build from source
 
@@ -66,11 +71,29 @@ directory, absolute path to the device's `onnxruntime.dll`, and the device name.
 It reports model load time, first PCM latency and real-time factor (generation
 time divided by audio duration). A factor below 1.0 is faster than playback.
 
-## Voice cloning
+## Settings, voices and language
 
-Add a reference WAV in the **MOSS-TTS-Nano Voices** settings panel. The new
-voice appears in NVDA's normal voice selector. Voice changes reuse the loaded
-models.
+Open **NVDA menu → Tools → MOSS-TTS-Nano settings and voices**. Select a language
+for NVDA and the spoken preview, select a voice, and press **Preview** or
+**Use in NVDA**. The language and voice controls also appear in NVDA's Speech
+settings when MOSS-TTS-Nano is active.
+
+The Nano model infers how to pronounce the supplied text. The language setting
+provides NVDA's text-processing language and selects the preview phrase.
+Explicit NVDA language changes start a new segment of synthesis, and the same
+voice can be used across languages. Listen to a short sample in any language
+enumerated by OpenMOSS, including Swedish. [Supported languages](https://github.com/OpenMOSS/MOSS-TTS-Nano#supported-languages)
+
+- **Clone from a recording** copies a local WAV, MP3 or FLAC recording into the
+  NVDA profile. The model uses it for zero-shot voice cloning. A short, clear
+  recording works well.
+- **Install a local voice file** also accepts a ZIP with one reference audio
+  file. An optional `voice.json` can set `name` and `language`, such as
+  `{"name": "Reading voice", "language": "sv"}`.
+- **Refresh list** checks the public Nano, Nano Reader and demo catalogs from
+  OpenMOSS. Presets in the bundled model work offline, and the manager can
+  download additional reference voices individually or together. **Install from
+  a web address** accepts an HTTPS link to compatible reference audio. [Nano](https://github.com/OpenMOSS/MOSS-TTS-Nano/tree/main/assets/audio) · [Nano Reader](https://github.com/OpenMOSS/MOSS-TTS-Nano-Reader/tree/main/assets/audio) · [OpenMOSS demo](https://huggingface.co/spaces/OpenMOSS-Team/MOSS-TTS-Nano/tree/main)
 
 The add-on and models use Apache-2.0. The archive's `licenses/` directory
 includes the third-party terms and notices for the bundled runtimes.

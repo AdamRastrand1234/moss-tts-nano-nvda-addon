@@ -1,6 +1,6 @@
 [package]
 name = "moss-tts-nano-nvda-addon"
-version = "0.2.0"
+version = "0.3.0"
 description = "Streaming neural text-to-speech for NVDA, powered by MOSS-TTS-Nano (ONNX) via a Rust/pyo3 native engine. True frame-by-frame streaming with low first-packet latency, voice cloning from local WAV files, and rate / pitch / volume control."
 edition = "2024"
 authors = ["SmileSky <mzdk100@foxmail.com>"]
@@ -41,6 +41,8 @@ serde_json = "1"
 # Pitch-preserving rate (`set_speed`), pitch (`set_pitch`) and volume control,
 # applied to the streamed f32 samples before handing PCM to NVDA.
 voxudio = { version = "0.7", features = ["sonic"] }
+# Some published OpenMOSS references contain FLAC audio.
+rodio = { version = "0.22", default-features = false, features = ["flac"] }
 
 # Release settings mirror the engine crate's recommendation: ONNX inference is
 # unusably slow in debug builds.

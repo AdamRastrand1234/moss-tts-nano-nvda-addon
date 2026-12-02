@@ -5,11 +5,19 @@ from pathlib import Path
 
 import globalVars
 
-from . import moss_tts_nano_native as native
-
 NATIVE_DIR = Path(__file__).resolve().parent
 TTS_SUBDIR = "MOSS-TTS-Nano-100M-ONNX"
 CODEC_SUBDIR = "MOSS-Audio-Tokenizer-Nano-ONNX"
+
+
+def load_native():
+	from . import moss_tts_nano_native
+
+	return moss_tts_nano_native
+
+
+def voice_data_dir():
+	return Path(globalVars.appArgs.configPath) / "mossTtsNanoVoices"
 
 
 def model_dirs():
