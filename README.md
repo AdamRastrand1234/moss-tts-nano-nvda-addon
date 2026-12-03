@@ -1,8 +1,9 @@
 # MOSS-TTS-Nano synthesizer add-on for NVDA
 
 MOSS-TTS-Nano streams speech to NVDA as the model generates it. The add-on
-supports reference-WAV voices and NVDA's rate, pitch and volume controls. It uses
-the Rust [moss-tts-nano engine](https://crates.io/crates/moss-tts-nano) and ONNX Runtime.
+supports cloned voices and NVDA's rate, pitch and volume controls. It uses
+ONNX Runtime and a modified copy of the Rust engine pinned to version 0.1.1.
+[Upstream engine source](https://github.com/mzdk100/moss-tts-nano/tree/1d85e5d994f939bd7ca903c58ce178bd3b388b11)
 
 ## Install
 
@@ -32,9 +33,10 @@ next time NVDA starts. A changed add-on version or detected device list triggers
 a new comparison. NVDA's log records the selected device and timings.
 
 The engine loads on a background thread and stays in memory during the NVDA
-session. The **Playback buffer** setting offers automatic buffering, fast
-response, and smoother playback with a larger buffer. The first cold load still
-takes time before speech can start.
+session. The CUDA backend keeps the model's attention cache on the GPU between
+decoding steps. The automatic playback buffer adapts to the incoming audio,
+and **Smooth playback** increases the buffer for slower devices or faster speech
+rates. The first cold load still takes time before speech can start.
 
 ## Build from source
 
@@ -85,8 +87,10 @@ voice can be used across languages. Listen to a short sample in any language
 enumerated by OpenMOSS, including Swedish. [Supported languages](https://github.com/OpenMOSS/MOSS-TTS-Nano#supported-languages)
 
 - **Clone from a recording** copies a local WAV, MP3 or FLAC recording into the
-  NVDA profile. The model uses it for zero-shot voice cloning. A short, clear
-  recording works well.
+  NVDA profile. Each time the voice loads, the engine uses an audible excerpt
+  of up to six seconds from the recording for zero-shot cloning. If a saved
+  reference becomes unusable, NVDA can read the affected utterance with its
+  built-in MOSS voice.
 - **Install a local voice file** also accepts a ZIP with one reference audio
   file. An optional `voice.json` can set `name` and `language`, such as
   `{"name": "Reading voice", "language": "sv"}`.

@@ -3,7 +3,9 @@ use libloading::os::windows::{
 };
 use ort::{
     environment::GlobalThreadPoolOptions,
-    ep::{CUDA, DirectML, ExecutionProviderDispatch, cuda::ConvAlgorithmSearch},
+    ep::{
+        ArenaExtendStrategy, CUDA, DirectML, ExecutionProviderDispatch, cuda::ConvAlgorithmSearch,
+    },
 };
 use std::{
     path::{Path, PathBuf},
@@ -35,7 +37,11 @@ fn provider(device: &str) -> Result<Option<ExecutionProviderDispatch>, String> {
         "directml" => DirectML::default().with_device_id(index).build(),
         "cuda" => CUDA::default()
             .with_device_id(index)
+            // Variable prompt lengths should not cause the arena to reserve
+            // another power of two of VRAM on a laptop GPU.
+            .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
             .with_conv_algorithm_search(ConvAlgorithmSearch::Heuristic)
+            .with_conv_max_workspace(false)
             .build(),
         _ => return Err(format!("Unknown inference backend {backend}")),
     };
@@ -113,4 +119,8 @@ pub fn configure(path: &Path, device: &str) -> Result<(), String> {
         _dependencies: libraries,
     });
     Ok(())
+}
+
+pub fn cuda_device(device: &str) -> Option<i32> {
+    device.strip_prefix("cuda:").and_then(|id| id.parse().ok())
 }

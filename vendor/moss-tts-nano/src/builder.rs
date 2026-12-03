@@ -1,7 +1,9 @@
+// Modified for the NVDA add-on to configure CUDA cache placement and load only the required sampling model.
+
 use {
     super::{
         MossTtsNano, TtsError,
-        config::{AppConfig, GenerationConfig},
+        config::{AppConfig, GenerationConfig, SampleMode},
         models::{Sessions, encode_ref},
         tokenizer::Tokenizer,
     },
@@ -18,6 +20,7 @@ pub struct MossTtsNanoBuilder {
     prompt_audio_path: Option<PathBuf>,
     sample_mode: String,
     seed: u64,
+    cuda_device: Option<i32>,
     audio_repetition_penalty: f32,
     voice_clone_max_text_tokens: usize,
 }
@@ -32,6 +35,7 @@ impl MossTtsNanoBuilder {
             prompt_audio_path: None,
             sample_mode: "fixed".into(),
             seed: 1234,
+            cuda_device: None,
             audio_repetition_penalty: 1.2,
             voice_clone_max_text_tokens: 75,
         }
@@ -101,6 +105,12 @@ impl MossTtsNanoBuilder {
         self
     }
 
+    /// Keep the global decoder's attention cache in CUDA memory.
+    pub fn cuda_device(mut self, device: Option<i32>) -> Self {
+        self.cuda_device = device;
+        self
+    }
+
     /// Build the [`MossTtsNano`] instance. Loads all ONNX models and config files.
     pub async fn build(self) -> Result<MossTtsNano, TtsError> {
         let model_dir = &self.model_dir;
@@ -110,7 +120,8 @@ impl MossTtsNanoBuilder {
         let mut gen_config = GenerationConfig::with_sample_mode(&self.sample_mode);
         gen_config.audio_repetition_penalty = self.audio_repetition_penalty;
 
-        let mut sessions = Sessions::load(model_dir, codec_dir)?;
+        let full_sampling = matches!(gen_config.sample_mode, SampleMode::Full);
+        let mut sessions = Sessions::load(model_dir, codec_dir, full_sampling)?;
 
         let tokenizer_path = model_dir.join("tokenizer.model");
         let tokenizer = Tokenizer::open(&tokenizer_path).await?;
@@ -148,6 +159,7 @@ impl MossTtsNanoBuilder {
             tokenizer,
             gen_config,
             ref_codes,
+            cuda_device: self.cuda_device,
             seed: self.seed,
             voice_clone_max_text_tokens: self.voice_clone_max_text_tokens,
             sample_rate,

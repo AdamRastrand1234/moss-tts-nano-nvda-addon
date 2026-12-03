@@ -58,6 +58,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         let mut engine = MossTtsNano::builder()
             .model_dir(PathBuf::from(model_dir))
             .codec_dir(PathBuf::from(codec_dir))
+            .cuda_device(runtime::cuda_device(device))
             .voice("Junhao")
             .build()
             .await?;

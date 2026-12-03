@@ -1,3 +1,5 @@
+// Modified for the NVDA add-on to reuse ONNX values and keep the attention cache on CUDA.
+
 use {
     super::{
         TtsError,
@@ -6,8 +8,9 @@ use {
     ndarray::{Array1, Array2, Array3, Array4},
     ort::{
         inputs,
-        session::{RunOptions, Session, builder::SessionBuilder},
-        value::{Tensor, TensorRef, Value},
+        memory::{AllocationDevice, AllocatorType, MemoryInfo, MemoryType},
+        session::{RunOptions, Session, SessionOutputs, builder::SessionBuilder},
+        value::{DynValue, Tensor, TensorRef, Value},
     },
     std::path::Path,
 };
@@ -24,19 +27,20 @@ pub(super) fn get_session_builder() -> Result<SessionBuilder, TtsError> {
 
 /// KV cache: one (key, value) pair per transformer layer.
 pub(super) type KvCache = Vec<(Array4<f32>, Array4<f32>)>;
+pub(super) type GlobalCache = Vec<DynValue>;
 
 /// Groups all ONNX inference sessions.
 pub(super) struct Sessions {
     pub prefill: Session,
     pub decode_step: Session,
     pub local_fixed_sampled_frame: Session,
-    pub local_cached_step: Session,
+    pub local_cached_step: Option<Session>,
     pub codec_encode: Session,
     pub codec_decode_step: Session,
 }
 
 impl Sessions {
-    pub(super) fn load<P>(model_dir: P, codec_dir: P) -> Result<Self, TtsError>
+    pub(super) fn load<P>(model_dir: P, codec_dir: P, full_sampling: bool) -> Result<Self, TtsError>
     where
         P: AsRef<Path>,
     {
@@ -49,8 +53,14 @@ impl Sessions {
                 .as_ref()
                 .join("moss_tts_local_fixed_sampled_frame.onnx"),
         )?;
-        let local_cached_step = get_session_builder()?
-            .commit_from_file(model_dir.as_ref().join("moss_tts_local_cached_step.onnx"))?;
+        let local_cached_step = if full_sampling {
+            Some(
+                get_session_builder()?
+                    .commit_from_file(model_dir.as_ref().join("moss_tts_local_cached_step.onnx"))?,
+            )
+        } else {
+            None
+        };
 
         let codec_encode = get_session_builder()?
             .commit_from_file(codec_dir.as_ref().join("moss_audio_tokenizer_encode.onnx"))?;
@@ -143,62 +153,99 @@ fn row_i32(t: i32, pad: i32, n: usize) -> Vec<i32> {
     r
 }
 
-/// Run prefill and return hidden states and KV cache.
-pub(super) async fn run_prefill(
+/// Run prefill and leave the attention cache on the execution device.
+pub(super) fn run_prefill(
     session: &mut Session,
-    ids: &Array3<i32>,
+    ids: Array3<i32>,
     global_layers: usize,
-) -> Result<(Array3<f32>, KvCache), TtsError> {
-    let run_options = RunOptions::new()?;
+    cuda_device: Option<i32>,
+) -> Result<(Array2<f32>, GlobalCache), TtsError> {
     let (b, s) = (ids.shape()[0], ids.shape()[1]);
-    let mask = Array2::<i32>::ones((b, s));
-    let out = session
-        .run_async(
-            inputs![
-                TensorRef::from_array_view(ids)?,
-                TensorRef::from_array_view(&mask)?
-            ],
-            &run_options,
-        )?
-        .await?;
-
-    let h = extract_tensor_f32_3d(&out["global_hidden"]);
-    let mut kv = Vec::new();
-    for i in 0..global_layers {
-        let k = extract_tensor_f32_4d(&out[format!("present_key_{}", i).as_str()]);
-        let v = extract_tensor_f32_4d(&out[format!("present_value_{}", i).as_str()]);
-        kv.push((k, v));
-    }
-    Ok((h, kv))
+    let mask = Tensor::from_array(Array2::<i32>::ones((b, s)))?.into_dyn();
+    let ids = Tensor::from_array(ids)?.into_dyn();
+    run_global(session, &[&ids, &mask], global_layers, cuda_device)
 }
 
-/// Run decode step and return updated hidden states and KV cache.
-pub(super) async fn run_decode_step(
+/// Advance the global decoder and carry its returned cache into the next step.
+pub(super) fn run_decode_step(
     session: &mut Session,
-    ids: &Array3<i32>,
+    ids: Array3<i32>,
     past_valid_length: i32,
-    kv: &KvCache,
-) -> Result<(Array3<f32>, KvCache), TtsError> {
-    let run_options = RunOptions::new()?;
-    let pvl = Array1::<i32>::from_vec(vec![past_valid_length]);
-    let mut inputs = Vec::new();
-    inputs.push(TensorRef::from_array_view(ids)?.into());
-    inputs.push(TensorRef::from_array_view(&pvl)?.into());
-    for (k, v) in kv {
-        inputs.push(TensorRef::from_array_view(k)?.into());
-        inputs.push(TensorRef::from_array_view(v)?.into());
-    }
+    kv: &GlobalCache,
+    cuda_device: Option<i32>,
+) -> Result<(Array2<f32>, GlobalCache), TtsError> {
+    let pvl = Tensor::from_array(Array1::from_vec(vec![past_valid_length]))?.into_dyn();
+    let ids = Tensor::from_array(ids)?.into_dyn();
+    let mut inputs = Vec::with_capacity(2 + kv.len());
+    inputs.extend([&ids, &pvl]);
+    inputs.extend(kv.iter());
+    run_global(session, &inputs, kv.len() / 2, cuda_device)
+}
 
-    let out = session.run_async(inputs.as_slice(), &run_options)?.await?;
-    let h = extract_tensor_f32_3d(&out["global_hidden"]);
-    let mut new_kv = Vec::new();
-    for i in 0..kv.len() {
-        let k = extract_tensor_f32_4d(&out[format!("present_key_{}", i).as_str()]);
-        let v = extract_tensor_f32_4d(&out[format!("present_value_{}", i).as_str()]);
-        new_kv.push((k, v));
+fn run_global(
+    session: &mut Session,
+    inputs: &[&DynValue],
+    layers: usize,
+    cuda_device: Option<i32>,
+) -> Result<(Array2<f32>, GlobalCache), TtsError> {
+    if let Some(device) = cuda_device {
+        if inputs.len() != session.inputs().len() {
+            return Err(TtsError::Config(
+                "Unexpected number of global decoder inputs".into(),
+            ));
+        }
+        let memory = MemoryInfo::new(
+            AllocationDevice::CUDA,
+            device,
+            AllocatorType::Device,
+            MemoryType::Default,
+        )?;
+        let mut binding = session.create_binding()?;
+        for (input, value) in session.inputs().iter().zip(inputs) {
+            binding.bind_input(input.name(), value)?;
+        }
+        let cpu = MemoryInfo::default();
+        for output in session.outputs() {
+            let device = if output.name().starts_with("present_") {
+                &memory
+            } else {
+                &cpu
+            };
+            binding.bind_output_to_device(output.name(), device)?;
+        }
+        collect_global_outputs(session.run_binding(&binding)?, layers)
+    } else {
+        let inputs: Vec<_> = inputs.iter().map(|&value| value.into()).collect();
+        collect_global_outputs(session.run(inputs.as_slice())?, layers)
     }
+}
 
-    Ok((h, new_kv))
+fn collect_global_outputs(
+    mut out: SessionOutputs<'_>,
+    layers: usize,
+) -> Result<(Array2<f32>, GlobalCache), TtsError> {
+    let value = out
+        .get("global_hidden")
+        .ok_or_else(|| TtsError::Config("Missing global_hidden output".into()))?;
+    let (shape, hidden) = value.try_extract_tensor::<f32>()?;
+    if shape.len() < 3 || hidden.is_empty() {
+        return Err(TtsError::Config("Unexpected global_hidden shape".into()));
+    }
+    let width = shape[2..].iter().product::<i64>() as usize;
+    if width == 0 || width > hidden.len() {
+        return Err(TtsError::Config("Invalid global_hidden row length".into()));
+    }
+    let hidden = Array2::from_shape_vec((1, width), hidden[hidden.len() - width..].to_vec())?;
+    let mut cache = Vec::with_capacity(layers * 2);
+    for i in 0..layers {
+        for name in [format!("present_key_{i}"), format!("present_value_{i}")] {
+            cache.push(
+                out.remove(&name)
+                    .ok_or_else(|| TtsError::Config(format!("Missing output {name}")))?,
+            );
+        }
+    }
+    Ok((hidden, cache))
 }
 
 /// Run local_fixed_sampled_frame model.
@@ -345,20 +392,6 @@ pub(super) fn extract_tensor_f32_2d(v: &Value) -> Array2<f32> {
     let (shape, data) = v.try_extract_tensor::<f32>().unwrap();
     let dims: Vec<usize> = shape.iter().map(|&d| d as usize).collect();
     Array2::from_shape_vec((dims[0], dims[1]), data.to_vec()).unwrap()
-}
-
-pub(super) fn extract_tensor_f32_3d(v: &Value) -> Array3<f32> {
-    let (shape, data) = v.try_extract_tensor::<f32>().unwrap();
-    let dims: Vec<usize> = shape.iter().map(|&d| d as usize).collect();
-    match dims.len() {
-        3 => Array3::from_shape_vec((dims[0], dims[1], dims[2]), data.to_vec()).unwrap(),
-        4 => {
-            // [batch, seq, heads, head_dim] -> [batch, seq, heads*head_dim]
-            let merged = dims[2] * dims[3];
-            Array3::from_shape_vec((dims[0], dims[1], merged), data.to_vec()).unwrap()
-        }
-        _ => panic!("Expected 3D or 4D tensor, got {}D: {:?}", dims.len(), dims),
-    }
 }
 
 pub(super) fn extract_tensor_i32_2d(v: &Value) -> Array2<i32> {

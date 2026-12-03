@@ -432,8 +432,6 @@ checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 [[package]]
 name = "moss-tts-nano"
 version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43bf3a179558b6b34a727c1420f0d7e289badfb3d9917ded408e45fc71a80af6"
 dependencies = [
  "async-stream",
  "futures-util",
@@ -449,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "moss-tts-nano-nvda-addon"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "crossbeam-channel",
  "futures-util",
@@ -459,6 +457,7 @@ dependencies = [
  "pyo3",
  "rodio",
  "serde_json",
+ "tempfile",
  "tokio",
  "voxudio",
  "windows",

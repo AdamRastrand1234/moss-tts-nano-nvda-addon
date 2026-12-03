@@ -1,6 +1,7 @@
 """Share the loaded models across speech, voice previews and synth switches."""
 
 from concurrent.futures import Future, TimeoutError
+from contextlib import closing
 import threading
 import time
 
@@ -8,7 +9,7 @@ from logHandler import log
 
 from . import load_native, runtime_path
 from .calibration import device_for_process, model_activity
-from .voices import DEFAULT_PRESET
+from .voices import DEFAULT_PRESET, Voice
 
 SAMPLE_RATE = 48000
 FRAME_BYTES = 2
@@ -53,8 +54,25 @@ def stop(cancel):
 			_active[0].stop()
 
 
-def speech_chunks(future, text, voice, params, cancel):
-	global _active, _current_voice
+def _voice_chunks(engine, text, voice, cancel):
+	global _current_voice
+	if _current_voice != voice:
+		if voice.audio is not None:
+			engine.set_voice(wav_path=str(voice.audio))
+		else:
+			engine.set_voice(name=voice.preset)
+		_current_voice = voice
+	if cancel.is_set():
+		return
+	with closing(engine.speak(text)) as stream:
+		for chunk in stream:
+			if cancel.is_set():
+				return
+			yield chunk
+
+
+def speech_chunks(future, text, voice, params, cancel, *, use_backup_voice=False):
+	global _active
 	while not cancel.is_set():
 		try:
 			engine = future.result(timeout=0.05)
@@ -76,27 +94,27 @@ def speech_chunks(future, text, voice, params, cancel):
 		with model_activity():
 			if cancel.is_set():
 				return
-			if _current_voice != voice:
-				if voice.audio is not None:
-					engine.set_voice(wav_path=str(voice.audio))
-				else:
-					engine.set_voice(name=voice.preset)
-				_current_voice = voice
-			if cancel.is_set():
-				return
 			rate, pitch, volume = params
 			engine.set_rate(rate)
 			engine.set_pitch(pitch)
 			engine.set_volume(volume)
-			stream = engine.speak(text)
+			can_retry = use_backup_voice and voice.audio is not None
+			first = None
 			try:
-				if not cancel.is_set():
-					for chunk in stream:
-						if cancel.is_set():
-							break
-						yield chunk
-			finally:
-				stream.close()
+				with closing(_voice_chunks(engine, text, voice, cancel)) as chunks:
+					first = next(chunks, None)
+					if first is not None:
+						yield first
+						yield from chunks
+						return
+			except (OSError, RuntimeError):
+				if not can_retry or first is not None:
+					raise
+				log.warning("Could not synthesize with the saved MOSS-TTS-Nano voice", exc_info=True)
+			if can_retry and not cancel.is_set():
+				log.info("MOSS-TTS-Nano is using the built-in voice for this utterance")
+				backup = Voice(DEFAULT_PRESET, DEFAULT_PRESET, preset=DEFAULT_PRESET)
+				yield from _voice_chunks(engine, text, backup, cancel)
 	finally:
 		with _state:
 			_active = None

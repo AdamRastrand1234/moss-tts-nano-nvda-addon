@@ -1,3 +1,5 @@
+// Modified for the NVDA add-on to keep the global decode cache on the execution device.
+
 mod builder;
 mod codec;
 mod config;
@@ -35,6 +37,7 @@ pub struct MossTtsNano {
     tokenizer: Tokenizer,
     gen_config: GenerationConfig,
     ref_codes: Option<Array3<i32>>,
+    cuda_device: Option<i32>,
     seed: u64,
     voice_clone_max_text_tokens: usize,
     sample_rate: u32,
@@ -144,11 +147,13 @@ impl MossTtsNano {
                     &self.app_config.prompt_templates,
                 );
 
-                let (hidden, mut kv) = match run_prefill(
+                let prompt_length = input_ids.shape()[1] as i32;
+                let (mut cur_hidden_2d, mut kv) = match run_prefill(
                     &mut self.sessions.prefill,
-                    &input_ids,
+                    input_ids,
                     self.app_config.tts_config.global_layers,
-                ).await {
+                    self.cuda_device,
+                ) {
                     Ok(r) => r,
                     Err(e) => { yield Err(e); return; }
                 };
@@ -162,13 +167,7 @@ impl MossTtsNano {
                     n_vq,
                 );
 
-                let seq_len = hidden.shape()[1];
-                let mut cur_hidden_2d = hidden
-                    .index_axis(ndarray::Axis(0), 0)
-                    .index_axis(ndarray::Axis(0), seq_len - 1)
-                    .insert_axis(ndarray::Axis(0))
-                    .to_owned();
-                let mut past_valid_length = seq_len as i32;
+                let mut past_valid_length = prompt_length;
 
                 let mut rng = create_numpy_compatible_rng(self.seed);
                 let mut eos_detector = EndOfSpeechDetector::new(8);
@@ -203,7 +202,7 @@ impl MossTtsNano {
                         }
                         SampleMode::Full => {
                             generate_frame_full(
-                                local_cached_step,
+                                local_cached_step.as_mut().expect("full sampling session"),
                                 &cur_hidden_2d,
                                 &mut previous_tokens_by_channel,
                                 &mut previous_token_sets_by_channel,
@@ -272,16 +271,12 @@ impl MossTtsNano {
                     let next_row = build_next_row(&frame_tokens, &self.app_config.tts_config);
                     let (new_hidden, new_kv) = run_decode_step(
                         decode_step,
-                        &next_row,
+                        next_row,
                         past_valid_length,
                         &kv,
-                    ).await?;
-                    let h_seq = new_hidden.shape()[1];
-                    cur_hidden_2d = new_hidden
-                        .index_axis(ndarray::Axis(0), 0)
-                        .index_axis(ndarray::Axis(0), h_seq - 1)
-                        .insert_axis(ndarray::Axis(0))
-                        .to_owned();
+                        self.cuda_device,
+                    )?;
+                    cur_hidden_2d = new_hidden;
                     kv = new_kv;
                     past_valid_length += 1;
                 }

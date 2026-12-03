@@ -141,9 +141,12 @@ class SynthDriver(NVDASynthDriver):
 			if job.cancel.is_set():
 				return
 			if kind == "text":
-				minimum = playback.buffer_size(job.buffer, value, playback_rtf())
-				with closing(engine.speech_chunks(self._engine, value, job.voice, job.params, job.cancel)) as chunks:
-					for chunk in playback.buffered(chunks, minimum, job.cancel):
+				with closing(engine.speech_chunks(
+					self._engine, value, job.voice, job.params, job.cancel, use_backup_voice=True
+				)) as chunks:
+					for chunk in playback.buffered(chunks, job.buffer, value, job.params[0], playback_rtf(), job.cancel):
+						if job.cancel.is_set():
+							return
 						self._player.feed(chunk)
 						if job.cancel.is_set():
 							self._player.stop()

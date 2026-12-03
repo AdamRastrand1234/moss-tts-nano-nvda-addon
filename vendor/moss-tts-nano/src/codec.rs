@@ -1,3 +1,5 @@
+// Modified for the NVDA add-on to decode small batches after the first audio frame.
+
 use {
     super::{
         TtsError,
@@ -220,7 +222,7 @@ pub fn resolve_stream_decode_frame_budget(
     let lead_seconds =
         compute_stream_lead_seconds(emitted_samples_total, sample_rate, first_audio_emitted_at);
 
-    if first_audio_emitted_at.is_none() || lead_seconds < 0.20 {
+    if first_audio_emitted_at.is_none() {
         1
     } else if lead_seconds < 0.55 {
         2

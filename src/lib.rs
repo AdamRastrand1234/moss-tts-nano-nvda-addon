@@ -6,6 +6,7 @@
 mod audio;
 mod devices;
 mod engine;
+mod reference;
 mod runtime;
 mod stream;
 

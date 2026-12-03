@@ -22,6 +22,7 @@ _activity = threading.Condition()
 _active_requests = 0
 _idle_since = time.monotonic()
 _running_calibration = None
+_MIN_IDLE_SECONDS = 12.0
 
 
 @contextmanager
@@ -141,7 +142,7 @@ class Calibration:
 		global _running_calibration
 		with _activity:
 			while not self._stopped:
-				wait = 2.0 - (time.monotonic() - _idle_since)
+				wait = _MIN_IDLE_SECONDS - (time.monotonic() - _idle_since)
 				if not _active_requests and _running_calibration is None and wait <= 0:
 					break
 				_activity.wait(timeout=None if _active_requests or _running_calibration is not None else wait)
@@ -191,7 +192,9 @@ class Calibration:
 			if _cached_result(self._models, devices):
 				return
 			results = {}
-			for device, name in devices.items():
+			ordered = sorted(devices, key=lambda device: not device.startswith("cuda:"))
+			for device in ordered:
+				name = devices[device]
 				try:
 					result = self._measure(device)
 					if result is None:

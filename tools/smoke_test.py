@@ -57,6 +57,7 @@ def main():
     ap.add_argument("--codec-dir", default="F:/moss-tts-nano/models/MOSS-Audio-Tokenizer-Nano-ONNX")
     ap.add_argument("--text", default="你好，世界。This is a streaming inference test.")
     ap.add_argument("--voice", default="Junhao")
+    ap.add_argument("--reference", type=Path, help="saved WAV, MP3 or FLAC reference to clone")
     ap.add_argument("--out", default=str(HERE / "smoke_out.wav"))
     ap.add_argument("--native-dir", type=Path, help="directory containing the native extension and ONNX Runtime")
     ap.add_argument("--device", default="cpu", help="cpu, directml:<adapter>, or cuda:<device>")
@@ -76,6 +77,10 @@ def main():
                               runtime_path=_runtime_path(where, args.device), device=args.device)
     print(f"[i] engine built in {time.perf_counter() - t0:.2f}s "
           f"(sr={engine.sample_rate}, ch={engine.channels}, bits={engine.bits_per_sample})")
+    if args.reference:
+        t0 = time.perf_counter()
+        engine.set_voice(wav_path=str(args.reference.resolve()))
+        print(f"[i] reference voice ready in {time.perf_counter() - t0:.2f}s")
 
     # --- streaming run: time the first vs last chunk -----------------------
     t_start = time.perf_counter()

@@ -1,9 +1,11 @@
+// Modified for the NVDA add-on to carry the decoder's ONNX cache values between steps.
+
 use {
     super::{
         TtsError,
         config::{AppConfig, GenerationConfig, SampleMode, TtsModelConfig},
         models::{
-            KvCache, Sessions, create_empty_local_cached_past, run_decode_step,
+            GlobalCache, Sessions, create_empty_local_cached_past, run_decode_step,
             run_local_cached_step, run_local_fixed_sampled_frame,
         },
         sampling::{self, SamplingConfig},
@@ -102,7 +104,7 @@ impl EndOfSpeechDetector {
 pub(super) async fn generate_frames(
     sessions: &mut Sessions,
     hidden: &Array3<f32>,
-    mut kv: KvCache,
+    mut kv: GlobalCache,
     config: &AppConfig,
     gen_config: &GenerationConfig,
     seed: u64,
@@ -159,7 +161,10 @@ pub(super) async fn generate_frames(
             }
             SampleMode::Full => {
                 generate_frame_full(
-                    &mut sessions.local_cached_step,
+                    sessions
+                        .local_cached_step
+                        .as_mut()
+                        .expect("full sampling session"),
                     &cur_hidden_2d,
                     &mut previous_tokens_by_channel,
                     &mut previous_token_sets_by_channel,
@@ -188,18 +193,14 @@ pub(super) async fn generate_frames(
 
                 // Run decode step to get next hidden state
                 let next_row = build_next_row(frames.last().unwrap(), &config.tts_config);
-                let (new_hidden, new_kv) =
-                    run_decode_step(&mut sessions.decode_step, &next_row, past_valid_length, &kv)
-                        .await?;
-                // new_hidden shape: [batch=1, seq=1, hidden_size]
-                // Extract as [1, hidden_size] = Array2
-                let hidden_3d = new_hidden;
-                let seq_len = hidden_3d.shape()[1];
-                cur_hidden_2d = hidden_3d
-                    .index_axis(ndarray::Axis(0), 0)
-                    .index_axis(ndarray::Axis(0), seq_len - 1)
-                    .insert_axis(ndarray::Axis(0))
-                    .to_owned();
+                let (new_hidden, new_kv) = run_decode_step(
+                    &mut sessions.decode_step,
+                    next_row,
+                    past_valid_length,
+                    &kv,
+                    None,
+                )?;
+                cur_hidden_2d = new_hidden;
                 kv = new_kv;
                 past_valid_length += 1;
             }

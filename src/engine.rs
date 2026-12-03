@@ -5,7 +5,7 @@
 use {
     crate::{
         audio::{Params, Pipeline, SAMPLE_RATE},
-        runtime,
+        reference, runtime,
         stream::{AudioStream, ChunkMsg},
     },
     crossbeam_channel::{SendTimeoutError, Sender, bounded, unbounded},
@@ -90,6 +90,7 @@ impl TtsEngine {
 
         let model_dir = PathBuf::from(model_dir);
         let codec_dir = PathBuf::from(codec_dir);
+        let cuda_device = runtime::cuda_device(device);
         let worker = thread::Builder::new()
             .name("moss-tts-worker".into())
             .spawn(move || {
@@ -97,6 +98,7 @@ impl TtsEngine {
                     model_dir,
                     codec_dir,
                     VoiceSpec::Preset(voice),
+                    cuda_device,
                     cmd_rx,
                     ready_tx,
                 )
@@ -245,6 +247,7 @@ fn worker_main(
     model_dir: PathBuf,
     codec_dir: PathBuf,
     init_voice: VoiceSpec,
+    cuda_device: Option<i32>,
     cmd_rx: crossbeam_channel::Receiver<Command>,
     ready_tx: Sender<Result<(), String>>,
 ) {
@@ -259,14 +262,18 @@ fn worker_main(
         }
     };
 
-    let mut engine: Option<MossTtsNano> =
-        match rt.block_on(build_engine(&model_dir, &codec_dir, &init_voice)) {
-            Ok(engine) => Some(engine),
-            Err(e) => {
-                let _ = ready_tx.send(Err(e.to_string()));
-                return;
-            }
-        };
+    let mut engine: Option<MossTtsNano> = match rt.block_on(build_engine(
+        &model_dir,
+        &codec_dir,
+        &init_voice,
+        cuda_device,
+    )) {
+        Ok(engine) => Some(engine),
+        Err(e) => {
+            let _ = ready_tx.send(Err(e.to_string()));
+            return;
+        }
+    };
     let _ = ready_tx.send(Ok(()));
 
     while let Ok(cmd) = cmd_rx.recv() {
@@ -295,10 +302,12 @@ async fn build_engine(
     model_dir: &Path,
     codec_dir: &Path,
     voice: &VoiceSpec,
+    cuda_device: Option<i32>,
 ) -> Result<MossTtsNano, TtsError> {
     let mut builder = MossTtsNano::builder()
         .model_dir(model_dir)
-        .codec_dir(codec_dir);
+        .codec_dir(codec_dir)
+        .cuda_device(cuda_device);
     builder = match voice {
         VoiceSpec::Preset(name) => builder.voice(name),
         VoiceSpec::Clone(path) => builder.prompt_audio_path(path),
@@ -312,10 +321,13 @@ async fn build_engine(
 async fn apply_voice(engine: &mut MossTtsNano, spec: &VoiceSpec) -> Result<(), String> {
     match spec {
         VoiceSpec::Preset(name) => engine.set_voice(name).await.map_err(|e| e.to_string()),
-        VoiceSpec::Clone(path) => engine
-            .set_prompt_audio(path)
-            .await
-            .map_err(|e| e.to_string()),
+        VoiceSpec::Clone(path) => {
+            let prompt = reference::prepare(path)?;
+            engine
+                .set_prompt_audio(prompt.path())
+                .await
+                .map_err(|e| e.to_string())
+        }
     }
 }
 
